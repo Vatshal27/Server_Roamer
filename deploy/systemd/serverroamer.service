@@ -1,0 +1,68 @@
+[Unit]
+Description=ServerRoamer local server security observer (blocking disabled by default)
+Documentation=file:/opt/serverroamer/README.md
+After=local-fs.target
+ConditionPathExists=/etc/serverroamer/config.json
+
+[Service]
+Type=simple
+StandardOutput=journal
+StandardError=journal
+User=serverroamer
+Group=serverroamer
+WorkingDirectory=/opt/serverroamer
+Environment=PYTHONPATH=/opt/serverroamer/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PIPAPI_PYTHON_LOCATION=/usr/bin/python3
+Environment=PIP_DISABLE_PIP_VERSION_CHECK=1
+Environment=PIP_NO_INPUT=1
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/bin/python3 -m serverroamer.cli --config /etc/serverroamer/config.json --monitor
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/home
+RestrictNamespaces=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+# Keep /proc/net visible for the read-only socket inventory; ProtectProc still
+# limits visibility of other processes' metadata.
+ProcSubset=all
+ProtectKernelLogs=true
+PrivateUsers=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+UMask=0077
+StateDirectory=serverroamer
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/serverroamer
+ReadOnlyPaths=/proc/net
+ReadOnlyPaths=/proc/loadavg
+ReadOnlyPaths=/proc/meminfo
+ReadOnlyPaths=-/var/log/auth.log
+ReadOnlyPaths=-/var/log/nginx/access.log
+ReadOnlyPaths=-/var/log/caddy/access.jsonl
+ReadOnlyPaths=-/run/log/journal
+ReadOnlyPaths=-/run/systemd/journal
+ReadOnlyPaths=-/var/log/journal
+
+# Do not broaden these defaults to ambient or effective capabilities.
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

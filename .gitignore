@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments and packaging
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+
+# Test, type, lint, and coverage caches
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.tox/
+
+# Local runtime state and audit data (never ignore committed example config)
+/var/serverroamer/
+/var/
+state.json
+state.json.lock
+audit.jsonl
+audit.jsonl.anchor
+audit.jsonl.lock
+audit.jsonl.*.sealed
+remote-worm-delivery.json
+
+# Local/production configuration and secrets
+config.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editors and OS noise
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,18 @@
+[Unit]
+Description=ServerRoamer user-scope alert-only server observer
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/serverroamer
+Environment=PYTHONPATH=%h/.local/share/serverroamer/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m serverroamer.cli --config %h/.config/serverroamer/config.json --monitor
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

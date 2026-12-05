@@ -1,0 +1,40 @@
+[Unit]
+Description=ServerRoamer OS security update inventory (read-only)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/serverroamer/config.json
+
+[Service]
+Type=oneshot
+StandardOutput=journal
+StandardError=journal
+User=serverroamer
+Group=serverroamer
+WorkingDirectory=/opt/serverroamer
+Environment=PYTHONPATH=/opt/serverroamer/src
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LC_ALL=C
+Environment=UA_DATA_DIR=/var/lib/ubuntu-advantage
+ExecStart=/usr/bin/python3 -m serverroamer.cli --config /etc/serverroamer/config.json --security-status
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Pro data/cache writes remain directed to the shared, root-managed store; the
+# service has no write access to it. It can still report standard APT status.
+ProtectProc=default
+ProcSubset=all
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+UMask=0077

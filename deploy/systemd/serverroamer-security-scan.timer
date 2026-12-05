@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily ServerRoamer read-only OS security-update inventory
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+Persistent=true
+Unit=serverroamer-security-scan.service
+
+[Install]
+WantedBy=timers.target

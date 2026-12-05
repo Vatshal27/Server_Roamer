@@ -1,0 +1,56 @@
+name: ServerRoamer CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests-and-security:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install package and development tools
+        run: python -m pip install -e '.[dev,remote-worm]'
+      - name: Unit and integration tests
+        run: python -m unittest discover -s tests -v
+      - name: Unprivileged CLI smoke test
+        run: python -m serverroamer.cli --config config.example.json --once
+      - name: Install optional app-dependency scanner
+        run: python -m pip install -r requirements.txt
+      - name: Package security inventory smoke test
+        run: python -m serverroamer.cli --config config.example.json --security-status
+
+      - name: Lint
+        run: ruff check src/serverroamer tests
+      - name: Static type checks
+        run: mypy src/serverroamer
+      - name: Security scan
+        run: bandit -q -r src/serverroamer -c pyproject.toml -f txt
+      - name: Dependency audit
+        run: pip-audit -r requirements.txt
+      - name: CloudFormation validation
+        run: cfn-lint deploy/remote-worm-bucket.yaml deploy/remote-worm-role-policy.yaml
+      - name: Python and configuration syntax
+        run: |
+          python -m py_compile src/serverroamer/*.py tests/*.py
+          python -c "import json, pathlib, tomllib; [json.loads(pathlib.Path(p).read_text()) for p in ('config.example.json', 'deploy/serverroamer.service.json')]; tomllib.loads(pathlib.Path('pyproject.toml').read_text())"
+          python -m serverroamer.cli --config config.example.json --security-status
+          python -m serverroamer.cli --config config.example.json --diagnose || test $? -eq 5
+      - name: Systemd unit syntax
+        run: systemd-analyze verify deploy/systemd/serverroamer.service deploy/systemd/serverroamer-security-scan.service deploy/systemd/serverroamer-security-scan.timer
+      - name: Installer shell syntax
+        run: |
+          sh -n deploy/install-serverroamer.sh
+          sh -n deploy/install-user-service.sh
+          systemd-analyze --user verify deploy/systemd/serverroamer.user.service
+      - name: systemd installer preflight
+        run: python -m serverroamer.cli --config config.example.json --diagnose || test $? -eq 5

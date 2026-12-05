@@ -1,0 +1,7 @@
+# Copy to a root-owned, service-readable path, then set security_scan.dependency_requirements
+# in /etc/serverroamer/config.json and enable --monitor-with-dependency-scan.
+# Replace these examples with the TARGET APPLICATION's exact direct dependency pins.
+# This is intentionally not enabled by the installer or updater.
+# Example format only:
+# flask==3.1.0
+# requests==2.32.3

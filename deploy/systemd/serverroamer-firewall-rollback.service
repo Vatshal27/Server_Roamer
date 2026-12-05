@@ -1,0 +1,42 @@
+[Unit]
+Description=ServerRoamer persistent temporary-firewall rollback guard
+After=local-fs.target
+Before=serverroamer.service
+DefaultDependencies=yes
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+Group=root
+ExecStart=/usr/bin/python3 /opt/serverroamer/src/serverroamer/rollback_watchdog.py --rollback-if-armed
+ExecStop=/usr/bin/python3 /opt/serverroamer/src/serverroamer/rollback_watchdog.py --rollback-if-armed
+TimeoutStartSec=5s
+TimeoutStopSec=15s
+KillMode=control-group
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+ReadWritePaths=/var/lib/serverroamer
+ReadWritePaths=/etc/serverroamer
+ReadOnlyPaths=/usr/sbin/nft
+
+[Install]
+WantedBy=multi-user.target

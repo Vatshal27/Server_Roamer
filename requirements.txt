@@ -1,0 +1,5 @@
+# ServerRoamer runtime has no framework dependencies and never installs firewall rules.
+# Optional S3 Object Lock adapter: install with `pip install '.[remote-worm]'`.
+# Optional Python dependency audit CLI: `pip install -r requirements.txt`.
+pip-audit==2.10.1
+
