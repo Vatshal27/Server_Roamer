@@ -27,7 +27,8 @@ The project is intended to grow into a local-first host protection layer that wa
 | IP attribution | Validated IP parsed from configured logs | NAT/shared proxies and untrusted forwarding headers create ambiguity |
 | Site inventory | Opt-in configured vhost parser | Not proof of DNS/TLS/reachability; containers and generated/external configs may be missed |
 | Vulnerability prevention | Read-only OS update/package support counts | Not a complete CVE scan, exploitability verdict, application scan, or patcher |
-| Response planner | Dry-run public auth/web proposals only | No firewall adapter or enforcement is implemented. |
+| Response planner | Dry-run public auth/web proposals; isolated labs can exercise synthetic enforcement | No production firewall action should be inferred from lab/AI test results |
+| AI testing interface | Strict local JSON decision; five fixed defensive scenarios; JSON result evidence | Manual Colab file exchange; no API/tunnel/remote execution; real systemd broker and watchdog lifecycle unverified |
 | Port inventory | TCP/UDP IPv4/IPv6 socket view | Namespace-local; process attribution may be hidden; bind address is not proof of public reachability |
 | Control plane | CLI, local files, systemd journal | No remote administration, fleet controller, or network policy distribution |
 | False positives | Configurable thresholds and cooldown | Must be evaluated against reviewed benign/attack replays before enforcement |

@@ -10,11 +10,13 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
+ml = ["scikit-learn>=1.5,<2"]
 remote-worm = ["boto3>=1.34,<2"]
 dev = ["ruff>=0.17,<1", "mypy>=2.4,<3", "bandit>=1.9,<2", "pip-audit>=2.10,<3", "cfn-lint>=1.61,<2"]
 
 [project.scripts]
 serverroamer = "serverroamer.cli:main"
+serverroamer-ai-test = "serverroamer.automatic_response:ai_test_main"
 
 [tool.ruff]
 line-length = 120

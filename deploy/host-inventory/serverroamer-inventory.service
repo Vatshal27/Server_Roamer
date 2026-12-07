@@ -1,0 +1,32 @@
+[Unit]
+Description=ServerRoamer separate read-only host metadata sampler
+After=local-fs.target
+[Service]
+Type=oneshot
+User=serverroamer-inventory
+Group=serverroamer
+RuntimeDirectory=serverroamer-inventory
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+Environment=PYTHONPATH=/opt/serverroamer/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m serverroamer.host_inventory --config /etc/serverroamer/config.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=default
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+InaccessiblePaths=-/var/lib/serverroamer -/var/lib/serverroamer-response -/var/log -/etc/serverroamer-gateway
+MemoryMax=64M
+TasksMax=8
+TimeoutStartSec=10s

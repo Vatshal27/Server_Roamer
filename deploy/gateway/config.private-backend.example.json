@@ -1,0 +1,19 @@
+{
+  "listen": "192.168.50.10",
+  "port": 8443,
+  "hosts": ["app.example.test"],
+  "backend_socket": "/run/protected-app/http.sock",
+  "tls_certificate": "/etc/serverroamer-gateway/certs/backend.pem",
+  "tls_key": "/etc/serverroamer-gateway/certs/backend.key",
+  "client_tls": {
+    "ca": "/etc/serverroamer-gateway/certs/dedicated-client-ca.pem",
+    "allowed_peers": ["192.168.50.20"]
+  },
+  "routes": ["/", "/health", "/api/"],
+  "methods": ["GET", "HEAD", "POST", "PATCH", "DELETE"],
+  "route_methods": {"/": ["GET", "HEAD"], "/health": ["GET", "HEAD"]},
+  "rate_per_second": 100,
+  "burst": 100,
+  "connections_per_client": 50,
+  "max_body_bytes": 1048576
+}

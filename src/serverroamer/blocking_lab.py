@@ -64,10 +64,23 @@ def run_namespace_blocking_smoke(*, timeout_seconds: int = 20) -> str:
         raise RuntimeError("Linux and /usr/sbin/nft are required for the isolated smoke test")
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 5 <= timeout_seconds <= 90:
         raise ValueError("isolated smoke timeout must be 5..90 seconds")
+    import os
+
+    if os.geteuid() == 0:
+        raise RuntimeError("Run the isolated lab as an unprivileged user")
+
+    environment = os.environ.copy()
+
+    for namespace in ("user", "net"):
+        environment[f"SERVERROAMER_LAB_ORIGINAL_{namespace.upper()}"] = str(
+            Path(f"/proc/self/ns/{namespace}").readlink()
+        )
+
     try:
         result = subprocess.run(
             build_unshare_command(), capture_output=True, text=True,
             timeout=timeout_seconds, check=False, shell=False,
+            env=environment,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError("unable to start isolated nftables namespace worker") from exc
@@ -80,6 +93,31 @@ def run_namespace_blocking_smoke(*, timeout_seconds: int = 20) -> str:
 def _worker() -> int:
     if len(sys.argv) != 2 or sys.argv[1] != "--worker":
         return 2
+    import os
+
+    if os.geteuid() != 0:
+        raise RuntimeError("Lab worker requires isolated namespace root")
+
+    mapping = Path("/proc/self/uid_map").read_text().split()
+
+    if len(mapping) != 3 or mapping[0] != "0" or mapping[2] != "1":
+        raise RuntimeError("Lab worker requires a restricted UID mapping")
+
+    if int(mapping[1]) == 0:
+        raise RuntimeError("Lab worker must not map host root")
+
+    for namespace in ("user", "net"):
+        original = os.environ.get(f"SERVERROAMER_LAB_ORIGINAL_{namespace.upper()}")
+        current = str(Path(f"/proc/self/ns/{namespace}").readlink())
+
+        if not original or original == current:
+            raise RuntimeError(f"Missing or unchanged {namespace} namespace")
+
+    interfaces = socket.if_nameindex()
+
+    if {name for _, name in interfaces} != {"lo"}:
+        raise RuntimeError("Lab namespace must contain only loopback")
+
     nft = "/usr/sbin/nft"
     setup = _run([nft, "-f", "-"], input_text=build_lab_ruleset())
     if setup.returncode:

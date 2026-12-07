@@ -32,7 +32,7 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "Run as root: sudo sh deploy/update-serverroamer.sh" >&2
     exit 1
 fi
-for file in "$SOURCE_DIR/src/serverroamer/cli.py" "$SOURCE_DIR/src/serverroamer/security_scan.py" "$SOURCE_DIR/src/serverroamer/rollback_watchdog.py" "$SOURCE_DIR/config.example.json" "$SOURCE_DIR/deploy/systemd/serverroamer.service" "$SOURCE_DIR/deploy/systemd/serverroamer-firewall-rollback.service" "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.service" "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.timer"; do
+for file in "$SOURCE_DIR/src/serverroamer/cli.py" "$SOURCE_DIR/src/serverroamer/security_scan.py" "$SOURCE_DIR/src/serverroamer/rollback_watchdog.py" "$SOURCE_DIR/src/serverroamer/automatic_response.py" "$SOURCE_DIR/config.example.json" "$SOURCE_DIR/deploy/systemd/serverroamer.service" "$SOURCE_DIR/deploy/systemd/serverroamer-firewall-rollback.service" "$SOURCE_DIR/deploy/systemd/serverroamer-response.service" "$SOURCE_DIR/deploy/systemd/serverroamer-response.socket" "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.service" "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.timer"; do
     if [ ! -f "$file" ]; then echo "Missing required source file: $file" >&2; exit 1; fi
 done
 if [ ! -d "$INSTALL_DIR/src/serverroamer" ] || [ ! -f "$CONFIG" ]; then
@@ -64,8 +64,17 @@ except Exception as exc:
     raise SystemExit(f"Runtime config is invalid; update aborted ({exc.__class__.__name__}).") from None
 if loaded.audit_path != audit_path:
     raise SystemExit("Configured audit path differs from the protected runtime audit; update aborted.")
-if loaded.audit_retention_policy == "rolling_delete_oldest" and not enable_rolling_audit:
-    raise SystemExit("Updater refuses a rolling audit policy without --enable-rolling-audit; config remains unchanged.")
+rolling_already_approved = (
+    loaded.audit_retention_policy == "rolling_delete_oldest"
+    and loaded.audit_retention_acknowledge_data_loss is True
+)
+
+if loaded.audit_retention_policy == "rolling_delete_oldest":
+    if not rolling_already_approved:
+        raise SystemExit("Rolling audit retention has not been acknowledged.")
+
+if rolling_already_approved and not enable_rolling_audit:
+    print("Existing approved rolling audit policy retained.")
 limit = 10_000_000 if enable_rolling_audit else loaded.max_audit_bytes
 try:
     audit_info = audit_path.lstat()
@@ -78,7 +87,7 @@ else:
     audit_size = audit_info.st_size
 if audit_size > limit:
     raise SystemExit("Audit exceeds the selected retention cap; update aborted without changing it.")
-if not enable_rolling_audit and audit_size >= int(limit * 0.9):
+if not (enable_rolling_audit or rolling_already_approved) and audit_size >= int(limit * 0.9):
     print("Audit is at least 90% of configured capacity. Stop here; do not truncate or delete the audit/checkpoint.", file=sys.stderr)
     print("Review a separately approved retention migration before retrying.", file=sys.stderr)
     raise SystemExit(1)
@@ -101,6 +110,8 @@ cp -a "$CONFIG" "$BACKUP_DIR/config.json"
 if [ -f /etc/serverroamer/dependency-requirements.txt ]; then cp -a /etc/serverroamer/dependency-requirements.txt "$BACKUP_DIR/dependency-requirements.txt"; fi
 cp -a "$UNIT_DIR/serverroamer.service" "$BACKUP_DIR/serverroamer.service"
 if [ -f "$UNIT_DIR/serverroamer-firewall-rollback.service" ]; then cp -a "$UNIT_DIR/serverroamer-firewall-rollback.service" "$BACKUP_DIR/serverroamer-firewall-rollback.service"; fi
+if [ -f "$UNIT_DIR/serverroamer-response.service" ]; then cp -a "$UNIT_DIR/serverroamer-response.service" "$BACKUP_DIR/serverroamer-response.service"; fi
+if [ -f "$UNIT_DIR/serverroamer-response.socket" ]; then cp -a "$UNIT_DIR/serverroamer-response.socket" "$BACKUP_DIR/serverroamer-response.socket"; fi
 if [ -f "$UNIT_DIR/serverroamer-security-scan.service" ]; then cp -a "$UNIT_DIR/serverroamer-security-scan.service" "$BACKUP_DIR/serverroamer-security-scan.service"; fi
 if [ -f "$UNIT_DIR/serverroamer-security-scan.timer" ]; then cp -a "$UNIT_DIR/serverroamer-security-scan.timer" "$BACKUP_DIR/serverroamer-security-scan.timer"; fi
 install -d -o root -g root -m 0755 "$INSTALL_DIR/src/serverroamer"
@@ -111,6 +122,8 @@ if [ -f "$SOURCE_DIR/src/serverroamer/py.typed" ]; then
 fi
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer.service" "$UNIT_DIR/serverroamer.service"
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-firewall-rollback.service" "$UNIT_DIR/serverroamer-firewall-rollback.service"
+install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-response.service" "$UNIT_DIR/serverroamer-response.service"
+install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-response.socket" "$UNIT_DIR/serverroamer-response.socket"
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.service" "$UNIT_DIR/serverroamer-security-scan.service"
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.timer" "$UNIT_DIR/serverroamer-security-scan.timer"
 
@@ -219,7 +232,7 @@ except BaseException:
 PY
 fi
 
-systemd-analyze verify "$UNIT_DIR/serverroamer.service" "$UNIT_DIR/serverroamer-firewall-rollback.service" "$UNIT_DIR/serverroamer-security-scan.service" "$UNIT_DIR/serverroamer-security-scan.timer"
+systemd-analyze verify "$UNIT_DIR/serverroamer.service" "$UNIT_DIR/serverroamer-firewall-rollback.service" "$UNIT_DIR/serverroamer-response.service" "$UNIT_DIR/serverroamer-response.socket" "$UNIT_DIR/serverroamer-security-scan.service" "$UNIT_DIR/serverroamer-security-scan.timer"
 if logrotate --debug /etc/logrotate.conf >/dev/null 2>&1; then
     :
 else
@@ -227,6 +240,11 @@ else
     exit 1
 fi
 systemctl daemon-reload
+systemctl enable --now serverroamer-response.socket
+if ! systemctl is-active --quiet serverroamer-response.socket; then
+    echo "ERROR: response broker socket did not become active; no automatic response is available. Backup: $BACKUP_DIR" >&2
+    exit 1
+fi
 systemctl enable serverroamer-firewall-rollback.service
 if ! systemctl is-active --quiet serverroamer-firewall-rollback.service; then
     systemctl start serverroamer-firewall-rollback.service
@@ -259,6 +277,6 @@ if ! systemctl is-active --quiet serverroamer.service; then
 fi
 printf 'UPDATE_COMPLETE backup=%s\n' "$BACKUP_DIR"
 printf 'Backup: %s\n' "$BACKUP_DIR"
-systemctl --no-pager --full status serverroamer.service serverroamer-firewall-rollback.service serverroamer-security-scan.timer
+systemctl --no-pager --full status serverroamer.service serverroamer-firewall-rollback.service serverroamer-response.socket serverroamer-security-scan.timer
 journalctl -u serverroamer.service -n 5 --no-pager -o cat
 journalctl -u serverroamer-security-scan.service -n 5 --no-pager -o cat

@@ -1,0 +1,48 @@
+[Unit]
+Description=ServerRoamer automatic nftables response broker
+After=local-fs.target
+Requires=serverroamer-firewall-rollback.service
+Requires=serverroamer-response.socket
+After=serverroamer-firewall-rollback.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -m serverroamer.automatic_response --socket-activated /etc/serverroamer/config.json
+Environment=PYTHONPATH=/opt/serverroamer/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=SERVERROAMER_RESPONSE_WAIT_FOR_ROLLBACK=1
+Environment=SERVERROAMER_ENABLE_NFTABLES_BLOCKING=I_ACKNOWLEDGE_TEMPORARY_SOURCE_BLOCKING
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+StateDirectory=serverroamer-response
+StateDirectoryMode=0700
+SupplementaryGroups=systemd-journal
+ReadWritePaths=/etc/serverroamer /run/serverroamer
+ReadOnlyPaths=/usr/sbin/nft
+UMask=0077
+
+[Install]
+WantedBy=serverroamer-response.socket

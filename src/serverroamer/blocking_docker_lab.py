@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import secrets
 import shutil
 import socket
@@ -12,6 +13,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
+from .automatic_response import MAX_REQUEST_BYTES, _request_payload, apply_request_in_privileged_worker
 from .blocking_lab import _LAB_TABLE, _require_lab_table, _run, build_lab_ruleset
 from .collectors import collect_auth_failures
 from .config import AuthFailureConfig, Config, ResponseConfig
@@ -84,7 +86,7 @@ def build_docker_run_argv(image_id: str) -> list[str]:
 
 
 def run_docker_blocking_smoke(*, timeout_seconds: int = 240) -> str:
-    """Build, run, and remove a disposable Docker image exercising only its own netns."""
+    """Build and remove disposable Docker image; exercise auth broker/adapter in its netns."""
     if not sys.platform.startswith("linux"):
         raise RuntimeError("the Docker nftables lab currently requires Linux")
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 60 <= timeout_seconds <= 600:
@@ -221,18 +223,27 @@ def _worker_in_namespace(nft: str, adapter_rules: list[str]) -> int:
         server.settimeout(0.5)
         port = server.getsockname()[1]
         _connect_and_accept(server, port, source_address="8.8.8.8")
-        short_plan = tuple(
-            TemporaryBlockPlan(
-                address=item.address, family=item.family, table=item.table,
-                set_name=item.set_name, timeout_seconds=300, reason=item.reason,
-                evidence_count=item.evidence_count,
-            )
-            for item in plan
-        )
         adapter = NftablesEnforcer(
             enabled=True, user_approved=True,
             management_allowlist=("127.0.0.1/32",), recovery_confirmed=True,
         )
+        private_dir = Path("/tmp/serverroamer-private")
+        private_dir.mkdir(mode=0o700, exist_ok=True)
+        private_dir.chmod(0o700)
+
+        broker_config_path = private_dir / "config.json"
+        broker_config_path.write_text(json.dumps({
+            "schema_version": 1,
+            "state_path": "/tmp/serverroamer-private/state.json",
+            "audit_path": "/tmp/serverroamer-private/audit.jsonl",
+            "response": {
+                "enabled": True, "enforcement_enabled": True, "enforcement_approved": True,
+                "management_allowlist": ["127.0.0.1/32"], "recovery_confirmed": True,
+                "minimum_auth_failures": 10, "ttl_seconds": 300,
+            },
+            "allowlisted_ips": [],
+        }), encoding="utf-8")
+        broker_payload = _request_payload(evidence + alerts, collection_status="ok")
 
         with mock.patch.dict(
             "os.environ",
@@ -241,11 +252,77 @@ def _worker_in_namespace(nft: str, adapter_rules: list[str]) -> int:
             "serverroamer.response.arm_rollback_marker", return_value=None,
         ) as arm, mock.patch("serverroamer.response.os.geteuid", return_value=0), mock.patch(
             "serverroamer.response.shutil.which", return_value="/usr/sbin/nft",
-        ), mock.patch("serverroamer.response.validate_nft_ruleset"), mock.patch(
-            "serverroamer.response._run_nft",
+        ), mock.patch("serverroamer.response.validate_nft_ruleset"), mock.patch("serverroamer.response._run_nft",
             side_effect=lambda arguments, **kwargs: run_lab_nft(nft, arguments, kwargs, adapter_rules),
-        ):
-            applied = adapter.apply(short_plan)
+        ), mock.patch("serverroamer.automatic_response.NftablesEnforcer", return_value=adapter):
+            encoded_request = json.dumps(broker_payload, separators=(",", ":")).encode()
+            if len(encoded_request) > MAX_REQUEST_BYTES:
+                raise RuntimeError("broker request exceeded its configured byte bound")
+            broker_result = apply_request_in_privileged_worker(broker_payload, broker_config_path)
+            if broker_result.get("applied") != 1:
+                raise RuntimeError("privileged broker did not apply the recomputed synthetic auth plan")
+            applied = broker_result["applied"]
+
+            import os
+            from .automatic_response import handle_connection
+
+            second_evidence, second_alerts, _ = build_synthetic_auth_attack_plan(
+                Path("/tmp/serverroamer-second-auth.log"),
+                attempts=10,
+                peer="1.1.1.1",
+            )
+
+            second_payload = _request_payload(
+                second_evidence + second_alerts,
+                collection_status="ok",
+            )
+
+            client, connection = socket.socketpair()
+
+            with client, connection:
+                client.settimeout(5)
+                client.sendall(
+                    json.dumps(second_payload).encode() + b"\n"
+                )
+
+                handle_connection(
+                    connection,
+                    config_path=broker_config_path,
+                    expected_uid=os.getuid(),
+                )
+
+                with client.makefile("rb") as reader:
+                    second_result = json.loads(reader.readline())
+
+            if not second_result.get("ok"):
+                raise RuntimeError(
+                    f"Second broker request failed: {second_result}"
+                )
+
+            if second_result.get("applied") != 1:
+                raise RuntimeError("Second enforcement failed")
+
+            current = _run([
+                nft, "list", "set", "inet",
+                "serverroamer_lab_adapter",
+                "temporary_sources_v4",
+            ])
+
+            if current.returncode or not all(
+                peer in current.stdout
+                for peer in ("8.8.8.8", "1.1.1.1")
+            ):
+                raise RuntimeError("Consecutive firewall entries not confirmed")
+
+            audit = Path("/tmp/serverroamer-private/audit.jsonl")
+
+            if not audit.is_file():
+                raise RuntimeError("Broker audit was not persisted")
+
+            if "temporary_source_block_applied" not in audit.read_text():
+                raise RuntimeError("Applied-action audit missing")
+
+            print("PASS: Consecutive enforcement and broker audit persistence")
         production_table_created = applied == 1
         if applied != 1:
             server.close()
@@ -310,7 +387,7 @@ def _worker_in_namespace(nft: str, adapter_rules: list[str]) -> int:
         else:
             server.close()
             raise RuntimeError("the timed source block did not expire within the bounded wait")
-        _connect_and_accept(server, port)
+        _connect_and_accept(server, port, source_address="8.8.8.8")
         server.close()
         print(
             "PASS: synthetic auth-burst candidate was enforced by the production nftables adapter inside Docker. "
@@ -334,17 +411,29 @@ def _worker_in_namespace(nft: str, adapter_rules: list[str]) -> int:
                 raise RuntimeError("failed to remove the marked lab table inside the disposable container")
 
 
-def _connect_and_accept(server: socket.socket, port: int, *, source_address: str = "127.0.0.1") -> None:
-    client = socket.create_connection(("127.0.0.1", port), timeout=1)
-    if source_address != "127.0.0.1":
-        client.close()
-        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+def _connect_and_accept(
+    server,
+    port,
+    *,
+    source_address="127.0.0.1",
+):
+    with socket.socket(
+        socket.AF_INET,
+        socket.SOCK_STREAM,
+    ) as client:
         client.settimeout(1)
         client.bind((source_address, 0))
         client.connect(("127.0.0.1", port))
-    client.close()
-    connection, _ = server.accept()
-    connection.close()
+
+        connection, peer = server.accept()
+
+        with connection:
+            if peer[0] != source_address:
+                raise RuntimeError(
+                    "Unexpected connection source"
+                )
+
 
 
 def validate_lab_ruleset(nft: str, ruleset: str, *, allow_table_declaration: bool = False) -> None:
@@ -394,7 +483,10 @@ def run_lab_nft(
             captured_rules.append(rewritten)
             translated = rewritten
         else:
-            translated = input_rules
+            translated = input_rules.replace(
+                "inet serverroamer ",
+                f"inet {adapter_table} ",
+            )
         result = _run([nft, "-f", "-"], input_text=translated)
         if result.returncode != 0:
             raise RuntimeError(f"isolated nft command failed: {result.stderr.strip()[:400]}")

@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends nginx openssl && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/serverroamer
+COPY src/serverroamer src/serverroamer
+ENV PYTHONPATH=/opt/serverroamer/src PYTHONDONTWRITEBYTECODE=1
+USER 65534:65534
+ENTRYPOINT ["python"]

@@ -56,6 +56,15 @@ class ResponseConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtendedMonitorConfig:
+    web_indicators: bool = False
+    files: tuple[tuple[str, str, int], ...] = ()
+    process_names: tuple[str, ...] = ()
+    tcp_connection_limit: int = 0
+    host_snapshot: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     mode: str = "alert_only"
     inventory_ports_enabled: bool = True
@@ -95,6 +104,7 @@ class Config:
     alert_cooldown_seconds: int = 300
     state_path: Path = Path("~/.local/state/serverroamer/state.json").expanduser()
     audit_path: Path = Path("~/.local/state/serverroamer/audit.jsonl").expanduser()
+    extended_monitor: ExtendedMonitorConfig = ExtendedMonitorConfig()
 
 
 def _positive_int(value: Any, name: str, *, maximum: int) -> int:
@@ -128,7 +138,7 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f"Unable to load configuration ({exc.__class__.__name__}).") from exc
     if not isinstance(raw, dict):
         raise ConfigError("Configuration root must be a JSON object.")
-    allowed_top_level = {"schema_version", "mode", "interval_seconds", "max_events_per_cycle", "max_audit_bytes", "audit_retention_policy", "audit_retention_acknowledge_data_loss", "alert_cooldown_seconds", "log_sources", "thresholds", "allowlisted_ips", "state_path", "audit_path", "collectors", "remote_worm", "remote_worm_provider", "site_inventory", "firewall", "inventory", "security_scan", "response"}
+    allowed_top_level = {"schema_version", "mode", "interval_seconds", "max_events_per_cycle", "max_audit_bytes", "audit_retention_policy", "audit_retention_acknowledge_data_loss", "alert_cooldown_seconds", "log_sources", "thresholds", "allowlisted_ips", "state_path", "audit_path", "collectors", "remote_worm", "remote_worm_provider", "site_inventory", "firewall", "inventory", "security_scan", "response", "extended_monitor"}
     unknown_top_level = set(raw) - allowed_top_level
     if unknown_top_level:
         raise ConfigError(f"Unknown configuration key(s): {', '.join(sorted(str(key) for key in unknown_top_level))}.")
@@ -203,12 +213,12 @@ def load_config(path: Path) -> Config:
     source_types = [item.get("type") for item in sources]
     if any(not isinstance(source_type, str) for source_type in source_types):
         raise ConfigError("Every log_sources entry must have a string type.")
-    unsupported = set(source_types) - {"auth_log", "nginx_access", "caddy_json_access"}
+    unsupported = set(source_types) - {"auth_log", "nginx_access", "caddy_json_access", "gateway_json_access"}
     if unsupported:
         raise ConfigError(f"Unsupported log source type(s): {', '.join(sorted(str(item) for item in unsupported))}.")
     if sum(source_type == "auth_log" for source_type in source_types) > 1:
         raise ConfigError("Configure the auth log source at most once.")
-    source_paths = [item.get("path") for item in sources if item.get("type") in {"nginx_access", "caddy_json_access"}]
+    source_paths = [item.get("path") for item in sources if item.get("type") in {"nginx_access", "caddy_json_access", "gateway_json_access"}]
     if any(not isinstance(source_path, str) or not source_path for source_path in source_paths):
         raise ConfigError("Every access log source requires a non-empty string path.")
     if len(source_paths) != len(set(source_paths)):
@@ -364,10 +374,42 @@ def load_config(path: Path) -> Config:
             enabled=_boolean(item.get("enabled", True), f"log_sources[{index}].enabled"),
         )
         for index, item in enumerate(sources)
-        if item.get("type") in {"nginx_access", "caddy_json_access"}
+        if item.get("type") in {"nginx_access", "caddy_json_access", "gateway_json_access"}
     )
 
+    extended = raw.get("extended_monitor", {})
+    if not isinstance(extended, dict) or set(extended) - {"web_indicators", "files", "process_names", "tcp_connection_limit", "host_snapshot"}:
+        raise ConfigError("extended_monitor contains unsupported settings.")
+    files = extended.get("files", [])
+    if not isinstance(files, list) or len(files) > 32:
+        raise ConfigError("extended_monitor.files must be a list of at most 32 policies.")
+    policies = []
+    for item in files:
+        if not isinstance(item, dict) or set(item) != {"path", "sha256", "mode"}:
+            raise ConfigError("File policy requires path, sha256 and mode.")
+        path, digest, mode_value = item["path"], item["sha256"], item["mode"]
+        if not isinstance(path, str) or not 1 <= len(path) <= 1024 or not Path(path).is_absolute() or any(ord(c) < 32 or ord(c) == 127 for c in path) or ".." in Path(path).parts:
+            raise ConfigError("File policy requires an absolute bounded path.")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ConfigError("File policy requires a lowercase SHA-256 digest.")
+        if not isinstance(mode_value, str) or not re.fullmatch(r"[0-7]{4}", mode_value):
+            raise ConfigError("File mode must be a four-digit octal string.")
+        policies.append((path, digest, int(mode_value, 8)))
+    if len({p[0] for p in policies}) != len(policies):
+        raise ConfigError("Duplicate file policy.")
+    names = extended.get("process_names", [])
+    if not isinstance(names, list) or len(names) > 32 or any(not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", n) for n in names):
+        raise ConfigError("Invalid watched process names.")
+    limit = extended.get("tcp_connection_limit", 0)
+    if type(limit) is not int or not 0 <= limit <= 10000:
+        raise ConfigError("Invalid TCP connection limit.")
+    extended_config = ExtendedMonitorConfig(
+        web_indicators=_boolean(extended.get("web_indicators", False), "extended_monitor.web_indicators"),
+        files=tuple(policies), process_names=tuple(names), tcp_connection_limit=limit,
+        host_snapshot=_boolean(extended.get("host_snapshot",False), "extended_monitor.host_snapshot"),
+    )
     return Config(
+        extended_monitor=extended_config,
         mode=mode,
         interval_seconds=_positive_int(raw.get("interval_seconds", 10), "interval_seconds", maximum=3600),
         max_events_per_cycle=_positive_int(raw.get("max_events_per_cycle", 500), "max_events_per_cycle", maximum=10000),

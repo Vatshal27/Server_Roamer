@@ -1,0 +1,17 @@
+[Unit]
+Description=ServerRoamer automatic response broker socket
+Requires=serverroamer-firewall-rollback.service
+After=serverroamer-firewall-rollback.service
+[Socket]
+DirectoryMode=0750
+SocketGroup=serverroamer
+SocketUser=serverroamer
+ListenStream=/run/serverroamer/response.sock
+FileDescriptorName=response-broker
+SocketMode=0600
+Accept=no
+RemoveOnStop=yes
+Service=serverroamer-response.service
+
+[Install]
+WantedBy=sockets.target

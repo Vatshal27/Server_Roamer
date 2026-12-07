@@ -1,7 +1,7 @@
 [Unit]
 Description=ServerRoamer persistent temporary-firewall rollback guard
 After=local-fs.target
-Before=serverroamer.service
+Before=serverroamer.service serverroamer-response.service serverroamer-response.socket
 DefaultDependencies=yes
 Conflicts=shutdown.target
 Before=shutdown.target
@@ -31,7 +31,7 @@ RestrictNamespaces=true
 RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 ReadWritePaths=/var/lib/serverroamer

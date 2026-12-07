@@ -7,6 +7,8 @@ RUN apt-get update \
 WORKDIR /opt/serverroamer
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY config.example.json ./
+COPY deploy/systemd ./deploy/systemd
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/serverroamer/src

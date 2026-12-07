@@ -9,7 +9,33 @@ venv/
 env/
 build/
 dist/
-*.egg-info/
+*.egg-info/# Temporary development documentation
+
+
+# Temporary development scripts
+scripts/
+!scripts/
+scripts/*
+!scripts/install*.sh
+!scripts/update*.sh
+
+# Experimental configurations
+decision.example.json
+adversarial_campaign.json
+
+# Temporary files and downloads
+*.tmp
+*.temp
+*.old
+*.tar
+*.gz
+*.zip
+*.deb
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3*
 
 # Test, type, lint, and coverage caches
 .coverage
@@ -44,3 +70,14 @@ config.json
 .DS_Store
 .idea/
 .vscode/
+
+# Private telemetry and experimental results
+lab-results/
+audit*.jsonl*
+var/
+.venv/
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.tar.gz

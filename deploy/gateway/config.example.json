@@ -1,0 +1,11 @@
+{
+  "listen": "127.0.0.1",
+  "port": 8443,
+  "backend_socket": "/run/protected-app/http.sock",
+  "routes": ["/", "/health", "/api/"],
+  "methods": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  "rate_per_second": 10,
+  "burst": 20,
+  "connections_per_client": 10,
+  "max_body_bytes": 1048576
+}

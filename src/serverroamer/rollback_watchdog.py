@@ -22,6 +22,16 @@ def rollback_if_armed(marker: Path = _MARKER) -> bool:
             [nft, "list", "table", "inet", "serverroamer"],
             capture_output=True, text=True, timeout=5, check=False, shell=False,
         )
+        if current.returncode != 0 and not any(
+            message in current.stderr
+            for message in (
+                "No such file or directory",
+                "does not exist",
+            )
+        ):
+            raise RuntimeError(
+                "Firewall inspection failed; rollback marker retained"
+            )
         if current.returncode == 0:
             if 'comment "Managed by ServerRoamer"' not in current.stdout:
                 raise RuntimeError("refusing rollback of unowned nftables table; marker retained")
@@ -118,8 +128,26 @@ def validate_nft_ruleset(nft: str, ruleset: str, *, allow_table_declaration: boo
         )
         input_rules = input_rules.replace("inet serverroamer ", "inet serverroamer_lab ")
     # Element-only updates need the owned table's set declarations during syntax check.
-    if not allow_table_declaration and ruleset.startswith("add element inet serverroamer "):
-        raise ValueError("element validation needs the matching owned-table declarations")
+    if not allow_table_declaration:
+        lines = [line.strip() for line in ruleset.splitlines() if line.strip()]
+        allowed_sets = {
+            "management_sources_v4",
+            "management_sources_v6",
+            "temporary_sources_v4",
+            "temporary_sources_v6",
+        }
+        for line in lines:
+            parts = line.split()
+            if (
+                len(parts) < 7
+                or parts[:4] != ["add", "element", "inet", "serverroamer"]
+                or parts[4] not in allowed_sets
+                or ";" in line
+                or line.count("{") != 1
+                or line.count("}") != 1
+                or not line.endswith("}")
+            ):
+                raise ValueError("Unsupported existing-table update")
     result = subprocess.run(
         [nft, "--check", "--file", "-"],
         input=input_rules, capture_output=True, text=True, timeout=5,

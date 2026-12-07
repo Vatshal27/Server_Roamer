@@ -7,11 +7,13 @@ import json
 import os as os_utils
 import shutil
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
+from .automatic_response import apply_automatic_response
 from .collectors import (
     collect_access_requests,
     collect_auth_failures,
@@ -31,6 +33,9 @@ from .detection import (
     detect_storage_pressure,
 )
 from .models import SecurityEvent
+from .gateway_events import fresh_denials
+from .extended_monitor import evaluate_extended, extended_cooldown
+from .behavioral_integration import evaluate_behavior
 from .response import NftablesEnforcer, NftablesResponsePolicy, build_temporary_block_plan, render_nftables_plan
 from .security_scan import (
     collect_application_vulnerability_inventory,
@@ -57,6 +62,7 @@ def _should_emit_monitor_summary(result: dict[str, Any], *, last_emitted: float,
         or result.get("source_errors", 0) != 0
         or result.get("audit_status") != "ok"
         or result.get("alerts")
+        or result.get("extended_monitor", {}).get("status") == "degraded"
     )
 
 
@@ -71,7 +77,7 @@ def _request_stop(_signum: int, _frame: object) -> None:
 
 
 def run_once(config_path: Path, *, scan_dependencies: bool = False) -> dict[str, Any]:
-    return _run_snapshot(config_path, scan_dependencies=scan_dependencies, persist=True)
+    return _run_snapshot(config_path, scan_dependencies=scan_dependencies, persist=True, include_response_evidence=True)
 
 
 def _run_snapshot(
@@ -99,7 +105,8 @@ def _run_snapshot(
         events.extend(journal_events)
         source_errors += 0 if journal_available else 1
     remaining_events = max(0, config.max_events_per_cycle - len(events))
-    access = collect_access_requests(config.access_logs, max_events=remaining_events)
+    access = collect_access_requests(config.access_logs, max_events=remaining_events,
+                                     include_web_indicators=config.extended_monitor.web_indicators)
     source_errors += sum(1 for event in access if event.kind == "collector_unavailable")
     events.extend(access)
     resource_events = collect_system_resources()
@@ -198,9 +205,57 @@ def _run_snapshot(
     alerts, cooldown_state = apply_alert_cooldown(
         alerts, previous.get("alert_cooldowns", {}), config.alert_cooldown_seconds
     )
-
+    response_result: dict[str, object] = {"applied": 0, "plan": []}
+    response_armed = (
+        include_response_evidence
+        and config.response.enabled
+        and config.response.enforcement_enabled
+        and config.response.enforcement_approved
+    )
+    if response_armed and not source_errors:
+        if os_utils.environ.get("SERVERROAMER_ENABLE_NFTABLES_BLOCKING") != "I_ACKNOWLEDGE_TEMPORARY_SOURCE_BLOCKING":
+            source_errors += 1
+            alerts.append(SecurityEvent.create(
+                source="response.policy", kind="response_enforcement_unavailable", severity="warning",
+                message="Automatic response approval gate is absent; monitor remains alert-only.",
+            ))
+        else:
+            try:
+                response_result = apply_automatic_response(
+                    config_path,
+                    events=events + alerts,
+                    collection_status="ok",
+                )
+            except PermissionError:
+                source_errors += 1
+                alerts.append(SecurityEvent.create(
+                    source="response.policy", kind="response_enforcement_unavailable", severity="warning",
+                    message="Automatic response approval gate is absent; monitor remains alert-only.",
+                ))
+            except (OSError, RuntimeError, ValueError) as exc:
+                source_errors += 1
+                alerts.append(SecurityEvent.create(
+                    source="response.broker", kind="response_enforcement_failed", severity="high",
+                    message="Automatic response failed closed; inspect the broker journal.",
+                    attributes={"error_type": type(exc).__name__},
+                ))
+    elif response_armed:
+        alerts.append(SecurityEvent.create(
+            source="response.policy", kind="response_enforcement_skipped", severity="warning",
+            message="Automatic response skipped because this monitor cycle has degraded collection.",
+            attributes={"source_errors": source_errors},
+        ))
+    # Extended telemetry cannot authorize or suppress existing broker decisions.
+    # Run its cooldown separately so advisory observations do not share auth keys.
+    extended_alerts, extended_status = evaluate_extended(config, access)
+    extended_alerts, extended_cooldown_state = extended_cooldown(
+        extended_alerts, previous.get("extended_cooldowns", {}), config.alert_cooldown_seconds
+    )
+    alerts.extend(extended_alerts)
+    action_plan = response_result.get("plan", [])
     listeners = sorted({(str(event.attributes.get("protocol")), str(event.attributes.get("local_address", "")), int(event.attributes.get("port", 0))) for event in sockets if event.kind == "listening_socket_observed"})
     next_state = {"listeners": [list(item) for item in listeners], "request_history": request_history, "auth_history": auth_history, "alert_cooldowns": cooldown_state, "security_scan_last_attempt": previous.get("security_scan_last_attempt", 0), "security_scan_status": previous.get("security_scan_status", "disabled"), "dependency_scan_last_attempt": previous.get("dependency_scan_last_attempt", 0), "dependency_scan_status": previous.get("dependency_scan_status", "disabled")}
+    next_state["extended_cooldowns"] = extended_cooldown_state
     # Keep the audit focused on fresh security evidence, not a repeated sample of
     # every socket and host gauge on every monitor tick. This avoids predictable
     # audit exhaustion while retaining new auth records, scheduled scan results,
@@ -210,20 +265,67 @@ def _run_snapshot(
         if (event.kind == "authentication_failure" and event.attributes.get("fingerprint") not in prior_auth_fingerprints)
         or event.kind in {"security_update_status", "host_package_support_inventory", "application_dependency_vulnerability", "application_dependency_scan_complete"}
     ]
+    gateway_denials, gateway_ids = fresh_denials(access, previous.get("gateway_denial_ids", []))
+    persisted_events.extend(gateway_denials)
+    next_state["gateway_denial_ids"] = gateway_ids
+    action_plan = response_result.get("plan", [])
+    if response_result.get("applied") and isinstance(action_plan, list):
+        alerts.extend(
+            SecurityEvent.create(
+                source="response.nftables", kind="temporary_source_block_applied",
+                severity="warning",
+                message="A qualified authentication-burst source was temporarily blocked.",
+                attributes={key: item[key] for key in (
+                    "address", "family", "timeout_seconds", "reason", "evidence_count",
+                ) if key in item},
+            )
+            for item in action_plan if isinstance(item, dict)
+        )
     audit_status = "ok"
     if persist:
         try:
-            store.append_audit(persisted_events + alerts)
+            store.append_audit(persisted_events + [
+                event for event in alerts
+                if event.kind != "temporary_source_block_applied"
+            ])
         except OSError as exc:
             if "size limit" not in str(exc).lower():
                 raise
             audit_status = "full"
+        try:
+            from .unique_audit import UniqueAudit
+
+            unique_audit = UniqueAudit(
+                config.audit_path.parent / "audit_unique.jsonl"
+            )
+
+            unique_audit.append(
+                persisted_events + [
+                    event for event in alerts
+                    if event.kind != "temporary_source_block_applied"
+                ]
+            )
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            print(json.dumps({
+                "event": "unique_audit_failed",
+                "error": str(exc),
+            }), file=sys.stderr, flush=True)
+
         store.save_state(next_state)
     source_errors += audit_status != "ok"
+
+    behavioral_result = evaluate_behavior(
+        config,
+        events,
+        alerts,
+        source_errors=source_errors,
+    )
     return {
         "mode": "alert_only",
         "host": collect_host_identity(),
         "events_collected": len(events),
+        "behavioral_detection": behavioral_result,
+        "extended_monitor": extended_status,
         "scan_status": scan_status,
         "dependency_scan_status": dependency_scan_status,
         "audit_status": audit_status,
@@ -234,10 +336,14 @@ def _run_snapshot(
             "response_candidates": [event.to_dict() for event in alerts if event.kind == "authentication_burst" and event.severity == "high"],
             "response_auth_evidence": [event.to_dict() for event in events if event.kind == "authentication_failure"],
         } if include_response_evidence else {}),
-        "firewall_changes": 0,
-        "note": "Observer only; no firewall or host configuration was changed.",
+        "firewall_changes": (
+            response_result.get("applied", 0)
+            if isinstance(response_result.get("applied", 0), int)
+            and not isinstance(response_result.get("applied", 0), bool) else 0
+        ),
+        "note": "Approved temporary source response applied; see audit events." if response_result.get("applied") else "Automatic source response is disabled or no qualifying source was detected; no firewall change was made.",
         "protection_guarantee": False,
-        "protection_scope": "Monitoring can miss attacks; logs, procfs and package metadata are incomplete signals. No automatic firewall response is active.",
+        "protection_scope": "Monitoring can miss attacks; logs, procfs and package metadata are incomplete signals. Automatic firewall response is available only when explicitly approved and brokered; no guarantee is provided.",
     }
 
 
@@ -257,6 +363,8 @@ def run_forever(config_path: Path, *, scan_dependencies: bool = False) -> None:
                 if _should_emit_monitor_summary(result, last_emitted=last_summary_emitted, now=time.monotonic()):
                     print(json.dumps(result, separators=(",", ":")), file=sys.stderr, flush=True)
                     last_summary_emitted = time.monotonic()
+            except RuntimeError as exc:
+                print(json.dumps({"mode": "alert_only", "cycle_error": type(exc).__name__, "collection_status": "degraded", "firewall_changes": 0}), file=sys.stderr, flush=True)
             except (ConfigError, OSError) as exc:
                 print(json.dumps({"mode": "alert_only", "cycle_error": str(exc.__class__.__name__), "cycle_error_detail": str(exc)[:512], "collection_status": "degraded", "firewall_changes": 0}), file=sys.stderr, flush=True)
             try:
@@ -452,8 +560,7 @@ def main() -> int:
                 persist=not args.apply_response,
                 include_response_evidence=args.apply_response,
             )
-            # Applying uses only a non-persisting one-shot snapshot; monitor mode
-            # remains unprivileged and read-only with respect to firewall state.
+            # Applying uses the same per-cycle broker call as monitor mode.
             policy = NftablesResponsePolicy(
                 enabled=config.response.enabled,
                 dry_run=True,

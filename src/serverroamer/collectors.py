@@ -16,6 +16,8 @@ from pathlib import Path
 
 from .config import AccessLogConfig, Config
 from .models import SecurityEvent
+from .web_detection import classify_target
+from .gateway_events import parse_gateway_line
 
 _AUTH_FAILURE = re.compile(r"(?:failed password|authentication failure|failed publickey)", re.IGNORECASE)
 _MAX_PATH_CHARS = 256
@@ -210,7 +212,6 @@ def _parse_caddy_json_line(line: str) -> tuple[str | None, str, str, int, str] |
             return None
         if not isinstance(remote, str) or not isinstance(method, str) or not isinstance(path, str):
             return None
-        path = path.split("?", 1)[0]
         if isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool):
             if not -62135596800 <= timestamp <= 253402300799:
                 return None
@@ -228,7 +229,7 @@ def _parse_caddy_json_line(line: str) -> tuple[str | None, str, str, int, str] |
         return None
 
 
-def collect_access_requests(sources: Iterable[AccessLogConfig], *, max_events: int) -> list[SecurityEvent]:
+def collect_access_requests(sources: Iterable[AccessLogConfig], *, max_events: int, include_web_indicators: bool = False) -> list[SecurityEvent]:
     if max_events <= 0:
         return []
     enabled_sources = [source for source in sources if source.enabled]
@@ -247,19 +248,27 @@ def collect_access_requests(sources: Iterable[AccessLogConfig], *, max_events: i
         except OSError as exc:
             per_source_events.append([_unavailable(source.path, "access_log", exc)])
             continue
+        if source.source_type == "gateway_json_access":
+            per_source_events.append([event for line in lines[-source_quota:]
+                                      if (event := parse_gateway_line(line)) is not None])
+            continue
         for line in lines:
             fingerprint = _fingerprint(source.source_type, line)
             if source.source_type == "caddy_json_access":
                 parsed = _parse_caddy_json_line(line)
                 if parsed is None:
                     continue
-                remote, method, path, status, timestamp = parsed
+                remote, method, raw_target, status, timestamp = parsed
+                path = raw_target.split("?", 1)[0]
             elif source.source_type == "nginx_access":
                 match = _NGINX_ACCESS_LOG_RE.match(line)
                 if not match:
                     continue
                 remote = match.group("remote")
-                method, _, raw_target = match.group("request").partition(" ")
+                request_parts = match.group("request").split()
+                if len(request_parts) != 3 or not request_parts[2].startswith("HTTP/"):
+                    continue
+                method, raw_target, _ = request_parts
                 path = raw_target.split("?", 1)[0]
                 status = int(match.group("status"))
                 try:
@@ -290,7 +299,8 @@ def collect_access_requests(sources: Iterable[AccessLogConfig], *, max_events: i
                 kind="http_request",
                 severity="info",
                 message="HTTP request metadata observed from configured access log.",
-                attributes={"peer_ip": peer, "method": method[:12], "path": path[:_MAX_PATH_CHARS], "status": status, "fingerprint": fingerprint},
+                attributes={"peer_ip": peer, "method": method[:12], "path": path[:_MAX_PATH_CHARS], "status": status, "fingerprint": fingerprint,
+                            **({"web_indicators": classify_target(raw_target)} if include_web_indicators else {})},
             ))
             if len(events) >= source_quota:
                 break

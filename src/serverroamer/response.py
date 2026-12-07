@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
@@ -164,6 +165,7 @@ class NftablesEnforcer:
     command_timeout_seconds: int = 5
     max_entries_per_apply: int = 16
     general_allowlist: tuple[str, ...] = ()
+    structured_readback: bool = False
 
     def __post_init__(self) -> None:
         if not all(isinstance(value, bool) for value in (self.enabled, self.user_approved, self.recovery_confirmed)):
@@ -198,7 +200,8 @@ class NftablesEnforcer:
             return 0
         if not self.user_approved or not self.recovery_confirmed or not self.management_allowlist:
             raise PermissionError("blocking requires separate operator approval, management CIDR and recovery confirmation")
-        if os.environ.get(_ENFORCEMENT_APPROVAL_ENV) != "I_ACKNOWLEDGE_TEMPORARY_SOURCE_BLOCKING":
+        required_ack = "I_ACKNOWLEDGE_TEMPORARY_SOURCE_BLOCKING"
+        if os.environ.get(_ENFORCEMENT_APPROVAL_ENV) != required_ack:
             raise PermissionError(f"set {_ENFORCEMENT_APPROVAL_ENV} to the exact acknowledgment to activate host blocking")
         if os.geteuid() != 0:
             raise PermissionError("nftables blocking requires root; keep the observer unprivileged")
@@ -217,6 +220,7 @@ class NftablesEnforcer:
                 or item.table != "inet_serverroamer_proposal"
                 or item.set_name != expected_set
                 or not address.is_global
+                or address.is_multicast
                 or any(address.version == network.version and address in network for network in protected)
                 or isinstance(item.timeout_seconds, bool)
                 or not isinstance(item.timeout_seconds, int)
@@ -274,7 +278,7 @@ class NftablesEnforcer:
             return 0
         syntax_rules = table_rules_with_entries if create_table else "\n".join(batches)
         try:
-            validate_nft_ruleset(nft, syntax_rules, allow_table_declaration=True)
+            validate_nft_ruleset(nft, syntax_rules, allow_table_declaration=create_table)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(f"nftables rejected rendered table/set rules before a mutation: {exc}") from exc
         try:
@@ -295,6 +299,12 @@ class NftablesEnforcer:
         # The lease intentionally remains armed for the full lifetime of any
         # installed block. The systemd rollback guard removes the whole owned
         # table on stop/shutdown; disarming here would leave no durable recovery.
+        if self.structured_readback:
+            result = _run_nft([nft, "-j", "list", "table", "inet", self.table_name], timeout=self.command_timeout_seconds)
+            if result.returncode:
+                raise RuntimeError("Structured firewall readback failed; rollback remains armed")
+            verify_structured_readback(result.stdout, plan, self.management_allowlist)
+            return len(plan)
         verified = _run_nft([nft, "list", "table", "inet", self.table_name], timeout=self.command_timeout_seconds)
         if verified.returncode != 0 or 'comment "Managed by ServerRoamer"' not in verified.stdout:
             raise RuntimeError(f"nftables table update could not be verified; rollback remains armed: rc={verified.returncode} stderr={verified.stderr[:400]!r} stdout={verified.stdout[:400]!r}")
@@ -403,18 +413,6 @@ def ensure_rollback_watchdog(ttl_seconds: int) -> None:
         command = values.get(command_name, "")
         if "rollback_watchdog.py --rollback-if-armed" not in command:
             raise RuntimeError(f"rollback/watchdog {command_name} has not configured the reviewed helper")
-    daemon_reload = subprocess.run(
-        [systemctl, "daemon-reload"], capture_output=True, text=True,
-        timeout=5, check=False, shell=False,
-    )
-    if daemon_reload.returncode != 0:
-        raise RuntimeError("systemd daemon-reload failed for rollback/watchdog")
-    started = subprocess.run(
-        [systemctl, "start", unit], capture_output=True, text=True,
-        timeout=8, check=False, shell=False,
-    )
-    if started.returncode != 0:
-        raise RuntimeError("persistent rollback/watchdog could not be activated")
     active = subprocess.run(
         [systemctl, "show", unit, "-p", "ActiveState", "-p", "Type", "-p", "RemainAfterExit", "--no-pager"],
         capture_output=True, text=True, timeout=5, check=False, shell=False,
@@ -435,12 +433,13 @@ def ensure_rollback_watchdog(ttl_seconds: int) -> None:
     helper = Path("/opt/serverroamer/src/serverroamer/rollback_watchdog.py")
     if not helper.is_file():
         raise RuntimeError("installed rollback watchdog helper is missing")
-    compiled = subprocess.run(
-        [sys.executable, "-m", "py_compile", str(helper)],
-        capture_output=True, text=True, timeout=5, check=False, shell=False,
-    )
-    if compiled.returncode != 0:
-        raise RuntimeError("installed rollback watchdog helper failed syntax validation")
+
+    try:
+        compile(helper.read_bytes(), str(helper), "exec")
+    except (OSError, SyntaxError) as exc:
+        raise RuntimeError(
+            "Rollback helper validation failed"
+        ) from exc
 
 
 def build_temporary_block_plan(alerts: list[SecurityEvent], policy: NftablesResponsePolicy) -> tuple[TemporaryBlockPlan, ...]:
@@ -482,15 +481,34 @@ def _has_correlated_auth_evidence(alerts: list[SecurityEvent], burst: SecurityEv
     peer = burst.attributes.get("peer_ip")
     if not isinstance(peer, str):
         return False
-    fingerprints = {
-        event.attributes["fingerprint"]
-        for event in alerts
-        if event.kind == "authentication_failure"
-        and event.attributes.get("peer_ip") == peer
-        and isinstance(event.attributes.get("fingerprint"), str)
-        and len(event.attributes["fingerprint"]) == 64
-    }
-    return len(fingerprints) >= 3
+    try:
+        claimed_count = int(burst.attributes["count"])
+        burst_time = datetime.fromisoformat(burst.timestamp.replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError):
+        return False
+    now = datetime.now(UTC)
+    if burst_time.tzinfo is None or (now - burst_time).total_seconds() < -300 or (now - burst_time).total_seconds() > 3600:
+        return False
+    fingerprints: set[str] = set()
+    for event in alerts:
+        if event.kind != "authentication_failure" or event.attributes.get("peer_ip") != peer:
+            continue
+        fingerprint = event.attributes.get("fingerprint")
+        if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
+            continue
+        try:
+            failure_time = datetime.fromisoformat(event.timestamp.replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if failure_time.tzinfo is None:
+            continue
+        age = (now - failure_time).total_seconds()
+        if age < -300 or age > 3600:
+            continue
+        if abs((burst_time - failure_time).total_seconds()) > 300:
+            continue
+        fingerprints.add(fingerprint)
+    return len(fingerprints) >= max(3, min(claimed_count, 10000))
 
 
 def render_nftables_plan(plan: tuple[TemporaryBlockPlan, ...]) -> str:
@@ -509,3 +527,28 @@ def render_nftables_plan(plan: tuple[TemporaryBlockPlan, ...]) -> str:
             raise ValueError("plan contains an unsupported mitigation reason")
         lines.append(f"add element inet serverroamer {item.set_name} {{ {parsed} timeout {item.timeout_seconds}s }}")
     return "\n".join(lines) + "\n"
+
+
+def verify_structured_readback(raw, plan, management):
+    import json
+    objects = json.loads(raw)['nftables']
+    tables = [x['table'] for x in objects if 'table' in x]
+    if not any(t.get('family') == 'inet' and t.get('name') == 'serverroamer' and t.get('comment') == 'Managed by ServerRoamer' for t in tables):
+        raise RuntimeError('Missing owned table')
+    sets = {x['set']['name']: x['set'] for x in objects if 'set' in x and x['set'].get('table') == 'serverroamer' and x['set'].get('family') == 'inet'}
+    def elements(name):
+        return sets.get(name, {}).get('elem', [])
+    for value in management:
+        network = ipaddress.ip_network(value, strict=False)
+        found = False
+        for entry in elements(f'management_sources_v{network.version}'):
+            if isinstance(entry, dict) and 'prefix' in entry:
+                prefix = entry['prefix']
+                entry = f"{prefix['addr']}/{prefix['len']}"
+            if isinstance(entry, str) and ipaddress.ip_network(entry, strict=False) == network:
+                found = True
+        if not found:
+            raise RuntimeError('Management exemption missing')
+    for item in plan:
+        if not any(isinstance(entry, dict) and isinstance(entry.get('elem'), dict) and entry['elem'].get('val') == item.address and isinstance(entry['elem'].get('expires'), (int, float)) and entry['elem']['expires'] > 0 for entry in elements(item.set_name)):
+            raise RuntimeError('Timed source entry missing; rollback remains armed')

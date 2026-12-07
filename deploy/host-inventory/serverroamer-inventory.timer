@@ -1,0 +1,8 @@
+[Unit]
+Description=ServerRoamer host inventory sampling timer
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

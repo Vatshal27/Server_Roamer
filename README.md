@@ -6,7 +6,7 @@ See [FUTURE-SERVERROAMER.md](FUTURE-SERVERROAMER.md) for the end-to-end design t
 
 ## Current mode
 
-Monitor mode remains alert-only. A separate `--apply-response` one-shot path can block only qualified temporary auth-burst sources if all explicit config, recovery, persistent-watchdog, root, and invocation gates pass. It is not automatic monitor-mode blocking; website/request filtering and complete protection are not provided. See `CURRENT-STATUS.md` for verified host state and remaining work.
+Monitor mode remains alert-only unless an operator explicitly approves and configures the restricted automatic-response broker. When armed, clean monitor cycles submit correlated auth-burst evidence over a mode-0600 Unix socket; the root broker revalidates the protected policy/evidence and applies bounded temporary source drops through the existing rollback-guarded nftables adapter. This monitor-to-broker path is not yet validated end-to-end in Docker, so do not deploy or enable it on the live host. Website/request filtering and complete protection are not provided.
 
 The project is local-first and not a public network service. Future multi-host deployment requires a separately threat-modeled authenticated control plane.
 
@@ -20,7 +20,7 @@ The project is local-first and not a public network service. Future multi-host d
 - Optional configured Nginx/Apache/Caddy virtual-host inventory. It counts configuration blocks only; it does not prove DNS/TLS/reachability.
 - Daily-by-default read-only Ubuntu/Debian package update inventory. This is not an application CVE scan and does not install updates.
 - Optional Python dependency advisory audit using `pip-audit`: install `requirements.txt`, then explicitly scan the selected requirements file. Findings depend on the advisory database being reachable/current; this is not a scan of arbitrary installed software, source code or exploitability.
-- Dry-run temporary source-IP response proposals for severe auth bursts and configured HTTP request bursts over a separately configured volume threshold. No firewall command is executed; all ports remain accessible by configured preference.
+- Dry-run temporary source-IP response proposals for severe auth bursts and configured HTTP request bursts over a separately configured volume threshold. In addition, an opt-in, explicitly approved automatic monitor-cycle broker path is under test; it is limited to correlated SSH authentication bursts and remains off by default. HTTP burst response remains dry-run only.
 
 Alerts currently go to the local systemd journal; no external notification destination is configured. Host root can stop collection or alter local evidence. Remote WORM protects only uploaded evidence, under a separate account and retention policy. A local firewall can reduce reachable attack paths and block selected sources, but it cannot repair vulnerable applications, reliably identify every malicious request, or mitigate volumetric traffic that saturates an upstream link.
 
@@ -41,7 +41,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 The example config is for local development. It writes private state and audit files beneath `./var/serverroamer/` relative to the process working directory and reads `/var/log/auth.log`, which may not exist or be readable on other distributions. Restrict access to the state directory; never delete audit/state data as cache. The example lists optional web log paths disabled by default.
 
-See `CURRENT-STATUS.md` for the latest verified host state. Source and isolated tests must not be mistaken for live blocking; this project has not been shown to block attacks on the host.
+See [RUN_GUIDE.md](RUN_GUIDE.md) for the standalone operational guide, including the restricted local AI scenario exchange.
 
 To create the project-local Python environment and run the safe network-isolated blocking test:
 
@@ -61,15 +61,20 @@ To test the attack-detection plan and nftables adapter within a disposable conta
 .venv/bin/python -m serverroamer.blocking_docker_lab
 ```
 
-This is intended to build a unique image with an immutable ID, launch with networking disabled, a read-only filesystem, all capabilities dropped except `NET_ADMIN`, bounded CPU/memory/PIDs, and remove only the exact built image after label+digest verification. Docker daemon access is privileged; inspect the Dockerfile and launcher first. The lab uses synthetic SSH failure logs and is intended to exercise the collector, detector, planner and adapter, then verify blocking and recovery inside its disposable container. It never targets the live network or host firewall. The latest attempt timed out before a pass was recorded; watchdog readiness is mocked and remains unverified. Do not claim this current Docker lab works until it completes successfully.
+This is intended to build a unique image with an immutable ID, launch with networking disabled, a read-only filesystem, all capabilities dropped except `NET_ADMIN`, bounded CPU/memory/PIDs, and remove only the exact built image after label+digest verification. Docker daemon access is privileged; inspect the Dockerfile and launcher first. The lab uses synthetic SSH logs, production collector/detector/planner, broker worker and production nftables adapter to verify blocking/recovery inside the disposable container. It does not use host networking or the production response socket.
+
+### Restricted AI test interface
+
+Consumes a local `decision.json`, accepts only the five fixed scenarios, and writes structured observations to `test_results.json`. It does not accept commands/URLs/targets and never connects to the production response socket. See `RUN_GUIDE.md` for Colab exchange and exact commands; lab evidence is separate from production monitoring.
 
 ### Live response rollout status
 
-The application now requires a root-owned, persistent `serverroamer-firewall-rollback.service` and a durable rollback marker before `--apply-response` can mutate nftables. The service is separate from the unprivileged observer; on stop or shutdown its helper removes only a table carrying the ServerRoamer ownership marker. The updater installs/enables the rollback guard, but does not apply blocks or enable response config. This host has not been upgraded to the new helper/unit and its runtime config is missing. Do not run live apply here until an operator reviews the management allowlist and has a tested recovery path.
+The automatic-response broker is a draft deployment path. The observer requests action over a mode-0600 Unix socket; the separate root broker is restricted to `CAP_NET_ADMIN`, accepts only the service UID, validates bounded auth evidence, and recomputes the plan against the protected config. The unit and lifecycle have not yet been tested end-to-end in Docker/VM. Do not enable live blocking until isolated service/watchdog tests and operator review of allowlist and out-of-band recovery are complete.
+
 
 ## Production deployment
 
-Review `deploy/update-serverroamer.sh` before use. It upgrades an existing install, backs up installed source/config and units, preserves the host configuration except explicitly requested retention changes, and performs no firewall updates. `--enable-rolling-audit` requires typing the exact acknowledgment `ENABLE ROLLING AUDIT`; it sets a 10 MB cap and accepts permanent loss of older active records while keeping an explicit continuity-loss marker. It does not remove sealed archives. The monitor stays unprivileged and cannot apply firewall rules. Keep this boundary until enforcement is separately designed, staged and approved.
+Review `deploy/update-serverroamer.sh` before use. It upgrades an existing install, backs up installed source/config and units, preserves the host configuration except explicitly requested retention changes, and never edits firewall rules. It enables the broker socket but leaves enforcement configuration unchanged; automatic action remains disabled unless config approval and the observer's acknowledgment gate are deliberately set. `--enable-rolling-audit` requires typing the exact acknowledgment `ENABLE ROLLING AUDIT`; it sets a 10 MB cap and accepts permanent loss of older active records while keeping an explicit continuity-loss marker. It does not remove sealed archives. Do not deploy automatic blocking until isolated lifecycle tests pass.
 
 ```sh
 sudo sh deploy/update-serverroamer.sh

@@ -36,6 +36,8 @@ install -m 0644 "$SOURCE_DIR/pyproject.toml" "$INSTALL_DIR/pyproject.toml"
 install -m 0644 "$SOURCE_DIR/README.md" "$INSTALL_DIR/README.md"
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer.service" /etc/systemd/system/serverroamer.service
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-firewall-rollback.service" /etc/systemd/system/serverroamer-firewall-rollback.service
+install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-response.service" /etc/systemd/system/serverroamer-response.service
+install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-response.socket" /etc/systemd/system/serverroamer-response.socket
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.service" /etc/systemd/system/serverroamer-security-scan.service
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.timer" /etc/systemd/system/serverroamer-security-scan.timer
 install -m 0640 -o root -g "$SERVICE_USER" "$SOURCE_DIR/config.example.json" "$CONFIG_PATH"
@@ -72,6 +74,11 @@ systemctl enable serverroamer-firewall-rollback.service
 systemctl start serverroamer-firewall-rollback.service
 if ! systemctl is-active --quiet serverroamer-firewall-rollback.service; then
     echo "ERROR: rollback guard did not become active; observer remains stopped." >&2
+    exit 1
+fi
+systemctl enable --now serverroamer-response.socket
+if ! systemctl is-active --quiet serverroamer-response.socket; then
+    echo "ERROR: response broker socket did not become active; observer remains stopped." >&2
     exit 1
 fi
 printf '%s\n' "Installed source and units; observer remains stopped and disabled." "The rollback guard is active and enabled but will remove only a marked ServerRoamer-owned nftables table on stop/shutdown." "Review $CONFIG_PATH and validate on a staging VM before enabling any blocking options."
