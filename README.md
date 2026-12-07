@@ -1,110 +1,177 @@
 # ServerRoamer
 
-ServerRoamer is intended to become a host-level defensive layer for Linux servers: inventory exposed ports, watch configured website and authentication signals, detect suspicious activity, and eventually apply narrowly scoped, reversible mitigations. Monitor mode is an observer; a separate, explicitly approved one-shot command can apply temporary auth-source blocks when recovery and watchdog checks pass. The live host has not enabled or verified that path. It does not filter HTTP inline, patch software, or guarantee protection against every attack.
+ServerRoamer is a local-first security layer for Linux servers. It combines continuous host monitoring, explainable detection, guarded firewall response, application-edge policy enforcement and auditable security decisions. Its purpose is to reduce exposure and mitigate supported threats without unnecessarily disrupting legitimate services or administrative access.
 
-See [FUTURE-SERVERROAMER.md](FUTURE-SERVERROAMER.md) for the end-to-end design target for a fully built ServerRoamer; it describes planned architecture, not current capability.
+**Current release status (7 December 2026):** the core monitor and a permanent loopback HTTPS gateway are deployed on the development Ubuntu host. Live gateway policy enforcement, local backend isolation and gateway audit ingestion have been verified. Production SSH enforcement, real application integration and comprehensive adversarial evaluation are not yet verified. This is a working development deployment, not a production security certification.
 
-## Current mode
+## Capabilities
 
-Monitor mode remains alert-only unless an operator explicitly approves and configures the restricted automatic-response broker. When armed, clean monitor cycles submit correlated auth-burst evidence over a mode-0600 Unix socket; the root broker revalidates the protected policy/evidence and applies bounded temporary source drops through the existing rollback-guarded nftables adapter. This monitor-to-broker path is not yet validated end-to-end in Docker, so do not deploy or enable it on the live host. Website/request filtering and complete protection are not provided.
+| Area | Function | Current scope |
+| --- | --- | --- |
+| Authentication | Configured authentication log collection and burst detection | Explainable alerts; guarded SSH source-response path |
+| Network | IPv4/IPv6 TCP and UDP listener inventory, process attribution and established TCP counts | Namespace- and permission-dependent visibility |
+| Web monitoring | Configured access logs and bounded injection/traversal indicators | Heuristic, alert-only indicators; not a general WAF |
+| Host monitoring | Resource, storage, package and selected process/file integrity signals | Configured targets, partial coverage |
+| Firewall response | Bounded, temporary source-IP drops through a separate privileged broker and rollback guard | Isolated enforcement verified; production SSH action unverified |
+| HTTPS gateway | Host, route, method, body-size, rate and connection policies | Permanent local deployment; production application onboarding pending |
+| Backend protection | Private Unix socket and restricted systemd service; optional private mTLS design | Local demonstration backend verified |
+| Audit | Hash-chained primary audit, sealed archives, unique-event audit | Local verification; independent storage not yet verified |
+| Inventory | Configured Nginx, Apache and Caddy virtual hosts; read-only package and optional dependency advisory scans | Configuration/inventory, not proof of reachability or exploitability |
 
-The project is local-first and not a public network service. Future multi-host deployment requires a separately threat-modeled authenticated control plane.
+ServerRoamer does not automatically patch software, guarantee detection of every attack or protect an upstream link already saturated by volumetric traffic. It complements, rather than replaces, application authorization, secure development, operating-system hardening and provider-side defenses.
 
-## Current capabilities
+## Architecture
 
-- Bounded, read-only auth and configured access-log collection; optional systemd journal SSH auth collection.
-- Explainable authentication/request bursts, new listener, resource, package-update, and storage-pressure alerts.
-- TCP/UDP IPv4/IPv6 socket inventory and best-effort process attribution; namespace-local, not proof of external reachability.
-- Strict bounded configuration, local state and hash-chained audit evidence, verification and sealed archive rotation.
-- Optional S3-compatible Object Lock COMPLIANCE interface and explicit sync/verify commands. AWS is the default; non-AWS HTTPS endpoints can be configured explicitly. API compatibility alone does not prove immutable retention support. No provider, endpoint, bucket, or credential is configured live.
-- Optional configured Nginx/Apache/Caddy virtual-host inventory. It counts configuration blocks only; it does not prove DNS/TLS/reachability.
-- Daily-by-default read-only Ubuntu/Debian package update inventory. This is not an application CVE scan and does not install updates.
-- Optional Python dependency advisory audit using `pip-audit`: install `requirements.txt`, then explicitly scan the selected requirements file. Findings depend on the advisory database being reachable/current; this is not a scan of arbitrary installed software, source code or exploitability.
-- Dry-run temporary source-IP response proposals for severe auth bursts and configured HTTP request bursts over a separately configured volume threshold. In addition, an opt-in, explicitly approved automatic monitor-cycle broker path is under test; it is limited to correlated SSH authentication bursts and remains off by default. HTTP burst response remains dry-run only.
-
-Alerts currently go to the local systemd journal; no external notification destination is configured. Host root can stop collection or alter local evidence. Remote WORM protects only uploaded evidence, under a separate account and retention policy. A local firewall can reduce reachable attack paths and block selected sources, but it cannot repair vulnerable applications, reliably identify every malicious request, or mitigate volumetric traffic that saturates an upstream link.
-
-See `CURRENT-STATUS.md` for verified state and remaining work, and `PROGRESS.md` for the project progress log. Detailed implementation references remain in `PROTECTION-ROADMAP.md`, `FIREWALL-ROADMAP.md`, `ARCHITECTURE.md`, `PRODUCTION-REMAINING.md`, and deployment guides; they are not additional status reports.
-
-## Requirements and local run
-
-Python 3.11 or newer. Base runtime has no third-party dependencies.
-
-```sh
-cd /home/vatshal-mehta/Vatshal/ServerRoamer
-PYTHONPATH=src python3 -m serverroamer.cli --config config.example.json --once
-PYTHONPATH=src python3 -m serverroamer.cli --config config.example.json --diagnose
-PYTHONPATH=src python3 -m serverroamer.cli --config config.example.json --security-status
-PYTHONPATH=src python3 -m serverroamer.cli --config config.example.json --audit-dependencies requirements.txt
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+```mermaid
+flowchart TD
+    A[Configured host and service signals] --> B[Unprivileged collectors]
+    B --> C[Normalization and detection]
+    C --> D[Policy and alert engine]
+    D --> E[Local audit and journal]
+    D --> F[Restricted response socket]
+    F --> G[Privileged SSH response broker]
+    G --> H[Owned nftables table and timed sets]
+    I[Persistent rollback guard] --> H
+    J[HTTPS client] --> K[ServerRoamer gateway]
+    K --> L[Private application backend]
+    K --> M[Gateway telemetry]
+    M --> B
 ```
 
-The example config is for local development. It writes private state and audit files beneath `./var/serverroamer/` relative to the process working directory and reads `/var/log/auth.log`, which may not exist or be readable on other distributions. Restrict access to the state directory; never delete audit/state data as cache. The example lists optional web log paths disabled by default.
+The observer does not require root or `CAP_NET_ADMIN`. The privileged broker accepts typed, bounded requests rather than arbitrary commands. The gateway applies request policies independently of the host firewall. Local monitoring continues independently of optional external evidence storage.
 
-See [RUN_GUIDE.md](RUN_GUIDE.md) for the standalone operational guide, including the restricted local AI scenario exchange.
+## Requirements
 
-To create the project-local Python environment and run the safe network-isolated blocking test:
+- Linux, with Ubuntu/Debian as the initial deployment target.
+- Python 3.11 or newer and `venv`. The base Python runtime is dependency-free; optional integrations require their own dependencies.
+- systemd for managed services; nftables for the optional guarded firewall adapter.
+- Nginx and TLS credentials for the extended HTTPS gateway deployment.
+- Administrative approval for host installation, service management, firewall configuration and protected log access.
+
+Docker is used for isolated development validation, not required for the basic observer. No GPU or language model is required by the defense engine. Native Windows support, additional AI models and ML training are outside the current release scope.
+
+## Repository overview
+
+| Location | Purpose |
+| --- | --- |
+| `src/serverroamer/` | Runtime collectors, detection, policy, response, audit and monitoring modules |
+| `deploy/` | Installation/update scripts, systemd units and integration templates |
+| `config.example.json` | Reviewable development configuration |
+| `pyproject.toml` | Python package metadata and optional dependencies |
+| `PROGRESS.md` | Implementation history and verified development results |
+| `FINAL.md` | Consolidated design, operational requirements and release gates |
+
+The public repository should not include runtime configuration, credentials, private logs, audit files, local reports or generated archives. If development tests or lab-only tools are excluded from the public checkout, do not remove runtime imports or deployment dependencies; review package entry points and CI workflows accordingly.
+
+## Quick start — local observer
+
+From the repository root:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install --no-deps -e .
-.venv/bin/python -m serverroamer.blocking_lab
 ```
 
-The smoke test creates and removes only a uniquely named table inside a new user/network namespace; it does not require sudo and never touches the host firewall. A successful result confirms only temporary nftables source-drop semantics in that disposable namespace, not host attack blocking.
-
-### Disposable Docker blocking lab
-
-To test the attack-detection plan and nftables adapter within a disposable container network namespace, with only `NET_ADMIN` added and no host networking or Docker socket mounted:
+Review `config.example.json`, copy it to a private, ignored `config.json` if that file does not already exist, and adjust only the required sources and writable state/audit paths. The example uses local development storage and may reference `/var/log/auth.log`, which may be unavailable to an ordinary user. Do not replace a protected installed configuration with this example.
 
 ```sh
-.venv/bin/python -m serverroamer.blocking_docker_lab
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --once
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --diagnose
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --list-ports
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --monitor
 ```
 
-This is intended to build a unique image with an immutable ID, launch with networking disabled, a read-only filesystem, all capabilities dropped except `NET_ADMIN`, bounded CPU/memory/PIDs, and remove only the exact built image after label+digest verification. Docker daemon access is privileged; inspect the Dockerfile and launcher first. The lab uses synthetic SSH logs, production collector/detector/planner, broker worker and production nftables adapter to verify blocking/recovery inside the disposable container. It does not use host networking or the production response socket.
+`--once` runs one collection cycle; `--monitor` repeats until stopped. Stop a foreground monitor with Ctrl-C. Port inventory describes the visible network namespace, not the complete externally reachable attack surface. Treat unavailable or degraded collectors as coverage gaps.
 
-### Restricted AI test interface
-
-Consumes a local `decision.json`, accepts only the five fixed scenarios, and writes structured observations to `test_results.json`. It does not accept commands/URLs/targets and never connects to the production response socket. See `RUN_GUIDE.md` for Colab exchange and exact commands; lab evidence is separate from production monitoring.
-
-### Live response rollout status
-
-The automatic-response broker is a draft deployment path. The observer requests action over a mode-0600 Unix socket; the separate root broker is restricted to `CAP_NET_ADMIN`, accepts only the service UID, validates bounded auth evidence, and recomputes the plan against the protected config. The unit and lifecycle have not yet been tested end-to-end in Docker/VM. Do not enable live blocking until isolated service/watchdog tests and operator review of allowlist and out-of-band recovery are complete.
-
-
-## Production deployment
-
-Review `deploy/update-serverroamer.sh` before use. It upgrades an existing install, backs up installed source/config and units, preserves the host configuration except explicitly requested retention changes, and never edits firewall rules. It enables the broker socket but leaves enforcement configuration unchanged; automatic action remains disabled unless config approval and the observer's acknowledgment gate are deliberately set. `--enable-rolling-audit` requires typing the exact acknowledgment `ENABLE ROLLING AUDIT`; it sets a 10 MB cap and accepts permanent loss of older active records while keeping an explicit continuity-loss marker. It does not remove sealed archives. Do not deploy automatic blocking until isolated lifecycle tests pass.
+### Read-only inventory and security information
 
 ```sh
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --security-status
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --inventory-sites
+```
+
+Virtual-host inventory requires explicitly configured roots and counts configuration blocks, not live websites. Package inventory does not install updates. Optional `pip-audit` dependency scanning uses a reviewed exact-pinned application requirements file; it requires advisory database access and does not establish exploitability. The project's own dependencies are not automatically the protected application's inventory.
+
+## Managed Linux deployment
+
+Review the deployment scripts and host-specific configuration before running privileged operations. Use the fresh installer only for a new installation and the updater for an existing one. The original installer creates the protected service configuration and units and leaves the observer stopped. The updater backs up installed files and preserves existing configuration unless explicitly requested otherwise.
+
+```sh
+# Fresh installation only:
+sudo sh deploy/install-serverroamer.sh
+
+# Existing installation only (alternative to the command above):
 sudo sh deploy/update-serverroamer.sh
 ```
 
-Enter any sudo password only at your own terminal prompt; never send it in chat. Then verify both service and scan result:
+These commands change system state; they are not a procedure for enabling production firewall enforcement. Inspect the resulting configuration before starting a newly installed observer. Enter administrator credentials only at the local terminal.
+
+Common installed locations:
+
+- Source: `/opt/serverroamer/`
+- Protected configuration: `/etc/serverroamer/config.json`
+- Private state and audit: `/var/lib/serverroamer/`
+
+### Service health and logs
 
 ```sh
-sudo systemctl status serverroamer.service --no-pager
-sudo systemctl show serverroamer-security-scan.service -p Result -p ExecMainStatus
-sudo journalctl -u serverroamer-security-scan.service -n 20 --no-pager -o cat
+systemctl status serverroamer.service --no-pager
+systemctl status serverroamer-response.socket --no-pager
+systemctl status serverroamer-firewall-rollback.service --no-pager
+systemctl status serverroamer-inventory.timer --no-pager
+journalctl -u serverroamer.service -n 30 --no-pager
 ```
 
-The dedicated service user has no root privileges. Ubuntu Pro ESM details remain partial because its client requires root-owned mutable state; ServerRoamer reports unknown rather than fabricating zero. Do not run the observer as root to force an ESM count. To enable Python app-dependency scans, install `pip-audit`, create a root-owned service-readable exact-pinned `package==version` file from the target application's lock, set `security_scan.dependency_requirements` to that path in `/etc/serverroamer/config.json`, and explicitly choose `--monitor-with-dependency-scan`. `deploy/app-dependencies.example.txt` shows the format only; its sample pins are not a real app inventory. The scanner uses external advisory data, installs nothing, and is not a complete software inventory or exploitability verdict.
-
-The monitor collects every 10 seconds by default (`interval_seconds`); the package inventory timer is daily by default. It emits an immediate startup summary, then a healthy heartbeat every five minutes, plus alerts/degraded summaries no more than once per minute. Repeated invalid/missing-config notices are rate-limited to five minutes; successful reloads are logged immediately. The optional Python dependency scanner audits exact pins from an operator-provided application requirements file; ServerRoamer's own developer requirements are intentionally not staged as target-application dependencies. Monitor logs go to journald; use `journalctl -u serverroamer.service -f` or `journalctl -u serverroamer.service -n 20 --no-pager`.
-
-## Checks
-
-Install development tools with `pip install -e '.[dev,remote-worm]'`, then:
+For the extended gateway deployment, also inspect:
 
 ```sh
-ruff check src/serverroamer tests
-mypy src/serverroamer
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
-bandit -q -r src/serverroamer -c pyproject.toml -f txt
-pip-audit -r requirements.txt
-cfn-lint deploy/remote-worm-bucket.yaml deploy/remote-worm-role-policy.yaml
-systemd-analyze verify deploy/systemd/serverroamer.service deploy/systemd/serverroamer-security-scan.service deploy/systemd/serverroamer-security-scan.timer
-sh -n deploy/update-serverroamer.sh
+systemctl status serverroamer-gateway.service --no-pager
+systemctl status serverroamer-local-backend.service --no-pager
 ```
 
-Passing local checks do not prove live cloud authorization, external alert delivery, production readiness, or protection guarantees. Hosted CI is defined in `.github/workflows/ci.yml` but has not run for this source tree.
+The local backend unit is specific to the demonstrated setup; a production backend may have a different service. The response service can be inactive when its socket is idle. An active unit or socket alone is not proof of enforcement.
+
+The demonstrated host uses a 10-second monitor interval. Package inventory normally runs daily; journal heartbeats and repeated notices are rate-limited. Do not run the observer as root to force visibility of unavailable data.
+
+### Gateway usage
+
+The verified local demonstration listens on `127.0.0.1:8443`, with HTTPS and a locally generated certificate. The backend is reachable through a restricted Unix socket rather than a public TCP listener. The gateway is a separate service from the distribution Nginx service.
+
+This deployment requires a reviewed backend, compatible routes/methods, TLS trust configuration, and dedicated gateway configuration. The local certificate is not a public production certificate. The core installer alone is not evidence that the gateway has been provisioned; the extended deployment must be configured separately. See [FINAL.md](FINAL.md) for production onboarding requirements. Do not expose the demonstration gateway or vulnerable development targets to the internet.
+
+## Auditing and evidence
+
+For a local configuration:
+
+```sh
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --verify-audit
+PYTHONPATH=src .venv/bin/python -m serverroamer.cli --config config.json --audit-retention-status
+```
+
+For an installed service, inspect private files only as an authorized operator:
+
+```sh
+sudo ls -l /var/lib/serverroamer/
+sudo less /var/lib/serverroamer/audit.jsonl
+```
+
+The primary audit, sealed archives, continuity metadata and unique-event audit are persistent evidence, not disposable cache. The installed rolling policy was explicitly approved with a 10 MB primary active-audit limit; older records can be lost under that policy. Sealed archives and the separate unique audit have their own lifecycle considerations. Do not change retention or delete evidence during ordinary cleanup.
+
+Local hash-chain verification is not immutable protection against a host administrator. Independent checkpoints and optional separately administered Object Lock storage are described in [FINAL.md](FINAL.md).
+
+## Operational safety
+
+- Keep the observer unprivileged and separate from the response broker.
+- Leave general inbound default-deny enforcement disabled until required services, management access and recovery are independently reviewed.
+- Use explicit management allowlists, short TTLs, bounded responses, clean evidence and persistent rollback for authorized SSH source mitigation.
+- Treat gateway blocks, alert-only detections and actual prevented exploits as different outcomes.
+- Do not log raw request bodies, credentials, cookies or query values in ServerRoamer evidence. Review upstream/original logs separately.
+- Investigate changed file baselines; never automatically trust the current content after an integrity alert.
+- Keep production services isolated from experimental targets; do not grant model-generated commands access to privileged interfaces.
+
+For read-only firewall inspection, an authorized administrator can run `sudo nft list ruleset`. No table is required to exist when there has been no qualifying action. Do not flush unrelated firewall rules.
+
+## Documentation
+
+- [PROGRESS.md](PROGRESS.md) — historical implementation milestones, latest observed results and outstanding status.
+- [FINAL.md](FINAL.md) — target architecture, detailed safeguards, production checklist and evaluation criteria.
