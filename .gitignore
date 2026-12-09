@@ -81,3 +81,27 @@ dist/
 *.egg-info/
 __pycache__/
 *.tar.gz
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+credentials.json
+client_secret*.json
+token.json
+tokens.json
+rclone.conf
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Private command files
+run(2).txt
+
+# Security logs and reports
+audit*.jsonl*
+lab-results/
+demo_results.txt

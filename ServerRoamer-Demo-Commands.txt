@@ -1,0 +1,138 @@
+SERVERROAMER — LIVE PROJECT DEMONSTRATION
+Demos 1–7 | Ubuntu VM | Approx. 10–15 minutes
+
+Open three terminals. Run commands individually in the indicated terminal.
+Do not paste this entire file into a shell. No installation or reboot required.
+All HTTP requests target the existing local demonstration backend only.
+
+============================================================
+DEMO 1 — INDEPENDENT BACKGROUND SECURITY SERVICE
+============================================================
+Terminal 1:
+
+systemctl list-units 'serverroamer*' --all --no-pager
+
+sudo journalctl -u serverroamer.service -f -o cat
+
+Keep the live journal running. Explain that ServerRoamer monitors continuously
+as a systemd service without manual execution.
+
+============================================================
+DEMO 2 — NORMAL APPLICATION ACCESS
+============================================================
+Terminal 2:
+
+sudo curl -i --cacert /etc/serverroamer-gateway/local-lab.crt https://localhost:8443/health
+
+sudo curl -i --cacert /etc/serverroamer-gateway/local-lab.crt -H 'Content-Type: application/json' -d '{"test":"Hello ServerRoamer"}' https://localhost:8443/api/echo
+
+Expected: HTTP 200 for both requests.
+Explain that legitimate requests continue to reach the protected application.
+
+============================================================
+DEMO 3 — LIVE POLICY ENFORCEMENT
+============================================================
+Terminal 2:
+
+# Unauthorized route — expected HTTP 403
+sudo curl -i --cacert /etc/serverroamer-gateway/local-lab.crt https://localhost:8443/not-a-route
+
+# Disallowed HTTP method — expected HTTP 405
+sudo curl -i --cacert /etc/serverroamer-gateway/local-lab.crt -X POST https://localhost:8443/health
+
+# Invalid application input — expected HTTP 400
+sudo curl -i --cacert /etc/serverroamer-gateway/local-lab.crt -H 'Content-Type: application/json' -d '{"test":123}' https://localhost:8443/api/echo
+
+Explain that the gateway enforces route/method policies and the backend
+validates the JSON schema. These are policy tests, not real exploit tests.
+
+============================================================
+DEMO 4 — RATE AND CONNECTION LIMITING
+============================================================
+Terminal 2:
+
+sleep 3
+sudo bash -c '
+for i in $(seq 1 20); do
+    curl -sS -o /dev/null -w "%{http_code}\n" \
+    --cacert /etc/serverroamer-gateway/local-lab.crt \
+    https://localhost:8443/health &
+done
+wait
+'
+
+Expected: a mixture of HTTP 200 and 429 responses. Counts can vary.
+
+# Demonstrate recovery after the burst
+sleep 3
+sudo curl -i --cacert /etc/serverroamer-gateway/local-lab.crt https://localhost:8443/health
+
+Expected: HTTP 200. Explain that the limit restricts bursts while normal
+requests can resume after recovery.
+
+============================================================
+DEMO 5 — NEW LISTENING PORT DETECTION
+============================================================
+Terminal 2:
+
+DEMO_DIR=$(mktemp -d)
+python3 -m http.server 9090 --bind 127.0.0.1 --directory "$DEMO_DIR"
+
+Watch Terminal 1 for new_listening_port. Allow a complete monitoring cycle;
+collection may take longer than the configured 10-second interval.
+The temporary HTTP server is loopback-only and serves an empty directory.
+
+Press Ctrl+C in Terminal 2, then remove the empty directory:
+
+rmdir "$DEMO_DIR"
+
+Explain that ServerRoamer observes new listeners beyond its own gateway.
+A previously observed listener or alert cooldown may suppress a repeat alert.
+
+============================================================
+DEMO 6 — SECURITY AUDIT LOGS AND INTEGRITY
+============================================================
+Terminal 3:
+
+sudo tail -f /var/lib/serverroamer/audit_unique.jsonl
+
+Press Ctrl+C to stop following the audit file.
+
+# Show recent gateway denial records
+sudo grep '"gateway_request_denied"' /var/lib/serverroamer/audit_unique.jsonl | tail -n 5
+
+# Verify the original audit hash chain
+sudo -u serverroamer env PYTHONPATH=/opt/serverroamer/src python3 -m serverroamer.cli --config /etc/serverroamer/config.json --verify-audit
+
+Expected: valid=true, with record count, bytes and head hash.
+Explain persistent, tamper-evident logging and deduplication. Unique audit
+records may not increase for repeated identical events.
+
+============================================================
+DEMO 7 — RESOURCE EFFICIENCY
+============================================================
+Terminal 3:
+
+systemctl show serverroamer.service -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec
+
+# Optional: display all three service measurements
+systemctl show serverroamer.service serverroamer-gateway.service serverroamer-local-backend.service -p Id -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec
+
+Memory values are in bytes; CPUUsageNSec is cumulative CPU time in nanoseconds.
+Previously measured on this VM (40-second sample):
+  Observer: 11.54 MiB
+  Gateway: 3.63 MiB
+  Backend: 9.15 MiB
+  Combined: 24.32 MiB
+  Mean request latency: 4.20 ms (12 policy checks)
+  Policy checks: 12/12 passed
+Current measurements may differ.
+
+============================================================
+PRESENTATION CONCLUSION
+============================================================
+ServerRoamer demonstrates independent monitoring, local HTTPS policy
+enforcement, backend input validation, rate limiting, listener detection,
+and audit integrity. Automatic source-IP firewall enforcement is disabled
+on this VM. WhiteRabbitNeo integration and real exploit prevention
+measurement are not yet completed. Monitoring coverage is partial.

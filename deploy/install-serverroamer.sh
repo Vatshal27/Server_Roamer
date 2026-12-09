@@ -42,7 +42,7 @@ install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.service" 
 install -m 0644 "$SOURCE_DIR/deploy/systemd/serverroamer-security-scan.timer" /etc/systemd/system/serverroamer-security-scan.timer
 install -m 0640 -o root -g "$SERVICE_USER" "$SOURCE_DIR/config.example.json" "$CONFIG_PATH"
 
-python3 - "$CONFIG_PATH" <<'PY'
+PYTHONPATH="$INSTALL_DIR/src" python3 - "$CONFIG_PATH" <<'PY'
 import os
 os.environ["PYTHONPATH"] = "/opt/serverroamer/src"
 import json
